@@ -1,0 +1,179 @@
+"""
+Email notification service using Gmail SMTP.
+Sends consolidated digest alerts for newly discovered Java fresher jobs.
+Respects:
+  - If no new jobs are discovered, NO email is sent.
+  - Groups all newly inserted jobs in a single elegant HTML email digest per run.
+  - Logs successful sends and failures in the Supabase email_logs table.
+"""
+
+import smtplib
+import logging
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import List, Dict, Any
+
+from scraper.config import (
+    SENDER_EMAIL,
+    SENDER_APP_PASSWORD,
+    RECEIVER_EMAIL,
+    SMTP_HOST,
+    SMTP_PORT,
+    DASHBOARD_URL,
+)
+from scraper.database import db
+
+logger = logging.getLogger("job_tracker.email")
+
+
+def generate_email_html(jobs: List[Dict[str, Any]]) -> str:
+    """Generates a responsive, modern HTML email digest with job cards."""
+    jobs_count = len(jobs)
+    job_cards_html = ""
+
+    for job in jobs:
+        title = job.get("job_title", "Java Developer")
+        company = job.get("company", "Company")
+        location = job.get("location", "India")
+        source = job.get("source", "Web")
+        experience = job.get("experience", "Fresher / 0-2 Years")
+        job_url = job.get("job_url", "#")
+        relevance = job.get("relevance_score", 0)
+        desc = job.get("description", "")
+        # Clean preview excerpt
+        desc_preview = (desc[:240] + "...") if len(desc) > 240 else (desc or "No description preview available.")
+
+        # Tag pills
+        is_fresher = job.get("is_fresher_friendly", False)
+        fresher_badge = '<span style="background-color:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:12px;font-size:11px;font-weight:600;margin-right:6px;">Fresher Friendly</span>' if is_fresher else ''
+        source_badge = f'<span style="background-color:#f1f5f9;color:#475569;padding:3px 8px;border-radius:12px;font-size:11px;font-weight:600;margin-right:6px;">{source}</span>'
+
+        job_cards_html += f"""
+        <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;">
+                <h3 style="margin:0 0 4px 0;font-size:18px;color:#0f172a;font-weight:700;">{title}</h3>
+            </div>
+            <div style="font-size:14px;color:#334155;font-weight:600;margin-bottom:10px;">
+                🏢 {company} &nbsp;·&nbsp; 📍 {location} &nbsp;·&nbsp; ⏳ {experience}
+            </div>
+            <div style="margin-bottom:12px;">
+                {fresher_badge}
+                {source_badge}
+                <span style="background-color:#f0fdf4;color:#166534;padding:3px 8px;border-radius:12px;font-size:11px;font-weight:600;">Match Score: {relevance}%</span>
+            </div>
+            <p style="color:#64748b;font-size:13px;line-height:1.5;margin:0 0 16px 0;">
+                {desc_preview}
+            </p>
+            <a href="{job_url}" target="_blank" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:8px 18px;border-radius:6px;">
+                Apply Now ↗
+            </a>
+        </div>
+        """
+
+    dashboard_button = ""
+    if DASHBOARD_URL:
+        dashboard_button = f"""
+        <div style="text-align:center;margin-top:24px;">
+            <a href="{DASHBOARD_URL}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 24px;border-radius:6px;">
+                View All Stored Jobs on Dashboard ↗
+            </a>
+        </div>
+        """
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    </head>
+    <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#1e293b;">
+        <div style="max-width:680px;margin:0 auto;">
+            <!-- Header -->
+            <div style="background:linear-gradient(135deg, #1e293b 0%, #0f172a 100%);color:#ffffff;padding:24px 28px;border-radius:10px;margin-bottom:20px;text-align:center;">
+                <h1 style="margin:0 0 6px 0;font-size:22px;letter-spacing:-0.5px;">☕ Java Fresher Job Tracker</h1>
+                <p style="margin:0;font-size:14px;color:#94a3b8;">
+                    Found <strong>{jobs_count} new</strong> Java fresher position{'s' if jobs_count > 1 else ''} in India
+                </p>
+            </div>
+
+            <!-- Job Cards Container -->
+            <div>
+                {job_cards_html}
+            </div>
+
+            {dashboard_button}
+
+            <!-- Footer -->
+            <div style="margin-top:32px;text-align:center;font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;padding-top:16px;">
+                Automated update from your Render Cron Java Job Fetcher.<br>
+                Filtered for: Core Java / Spring Boot · Freshers & 0-2 Yrs · India Locations
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+
+
+def send_new_jobs_email(new_jobs: List[Dict[str, Any]]) -> bool:
+    """
+    Sends a single consolidated email alert containing all newly discovered jobs.
+    If new_jobs is empty, does nothing and returns False.
+    Records email_logs entries for each job.
+    """
+    if not new_jobs:
+        logger.info("No new jobs to notify. Skipping email transmission.")
+        return False
+
+    if not SENDER_EMAIL or not SENDER_APP_PASSWORD or not RECEIVER_EMAIL:
+        logger.warning("Email credentials missing in configuration (SENDER_EMAIL / SENDER_APP_PASSWORD / RECEIVER_EMAIL). Skipping email.")
+        return False
+
+    jobs_count = len(new_jobs)
+    subject = f"🔔 [Java Jobs] {jobs_count} New Java Fresher Job{'s' if jobs_count > 1 else ''} Discovered"
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = f"Java Job Tracker <{SENDER_EMAIL}>"
+    msg["To"] = RECEIVER_EMAIL
+
+    html_content = generate_email_html(new_jobs)
+    msg.attach(MIMEText(html_content, "html"))
+
+    try:
+        logger.info(f"Connecting to SMTP server {SMTP_HOST}:{SMTP_PORT} to deliver alert for {jobs_count} jobs...")
+        if SMTP_PORT == 465:
+            server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15)
+        else:
+            server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15)
+            server.starttls()
+
+        server.login(SENDER_EMAIL, SENDER_APP_PASSWORD)
+        server.sendmail(SENDER_EMAIL, [RECEIVER_EMAIL], msg.as_string())
+        server.quit()
+        logger.info(f"Successfully delivered email digest for {jobs_count} jobs to {RECEIVER_EMAIL}!")
+
+        # Log success in Supabase email_logs
+        for job in new_jobs:
+            job_id = job.get("id")
+            if job_id:
+                db.log_email_attempt(job_id=job_id, recipient_email=RECEIVER_EMAIL, status="sent")
+
+        return True
+
+    except Exception as e:
+        error_msg = str(e)
+        logger.error(f"Failed to send email notification via Gmail SMTP: {error_msg}")
+
+        # Log failed attempts in database so jobs aren't lost and can be retried
+        for job in new_jobs:
+            job_id = job.get("id")
+            if job_id:
+                db.log_email_attempt(
+                    job_id=job_id,
+                    recipient_email=RECEIVER_EMAIL,
+                    status="failed",
+                    error_message=error_msg
+                )
+        return False
+

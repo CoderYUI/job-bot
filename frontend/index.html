@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Java Job Tracker — Personal Fresher Aggregator</title>
+    <!-- Modern typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Top Navbar -->
+        <header class="navbar">
+            <div class="brand-section">
+                <div class="logo-icon">☕</div>
+                <div>
+                    <h1 class="brand-title">Java Job Tracker</h1>
+                    <p class="brand-tagline">Automated Fresher & Entry-Level Aggregator · India</p>
+                </div>
+            </div>
+
+            <div class="nav-right">
+                <div id="connectionStatus" class="status-badge connecting">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Checking Connection...</span>
+                </div>
+
+                <div id="authContainer" class="auth-section">
+                    <!-- Dynamic Auth View injected by JS -->
+                </div>
+            </div>
+        </header>
+
+        <!-- Configuration Warning Banner (Only visible if placeholder keys are detected) -->
+        <div id="configWarningBanner" class="banner warning-banner hidden">
+            <div class="banner-content">
+                <strong>⚠️ Supabase Configuration Required:</strong> Open <code>frontend/config.js</code> and paste your Supabase Project URL and Anon/Publishable Key.
+            </div>
+        </div>
+
+        <!-- LOGIN VIEW (Shown when user is unauthenticated) -->
+        <main id="authView" class="auth-page hidden">
+            <div class="login-card">
+                <div class="login-header">
+                    <div class="login-icon">🔒</div>
+                    <h2>Private Dashboard Sign In</h2>
+                    <p>Enter your Supabase credentials to access your aggregated Java fresher listings.</p>
+                </div>
+
+                <form id="loginForm" class="login-form">
+                    <div class="form-group">
+                        <label for="loginEmail">Email Address</label>
+                        <input type="email" id="loginEmail" placeholder="your-email@example.com" required autocomplete="email">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="loginPassword">Password</label>
+                        <input type="password" id="loginPassword" placeholder="••••••••" required autocomplete="current-password">
+                    </div>
+
+                    <div id="loginError" class="form-error hidden"></div>
+
+                    <button type="submit" id="loginButton" class="btn btn-primary btn-block">
+                        Sign In to Dashboard
+                    </button>
+                </form>
+
+                <div class="login-footer">
+                    <p class="help-text">
+                        Tip: Create your dashboard account directly in your <strong>Supabase Dashboard → Authentication → Users → Add User</strong>.
+                    </p>
+                </div>
+            </div>
+        </main>
+
+        <!-- DASHBOARD VIEW (Shown when user is authenticated) -->
+        <main id="dashboardView" class="dashboard-content hidden">
+            <!-- Metrics Ribbon -->
+            <section class="metrics-grid">
+                <div class="metric-card">
+                    <div class="metric-title">Total Stored Jobs</div>
+                    <div id="metricTotalJobs" class="metric-value">--</div>
+                    <div class="metric-subtitle">Across all active portals</div>
+                </div>
+
+                <div class="metric-card">
+                    <div class="metric-title">Discovered Today</div>
+                    <div id="metricNewToday" class="metric-value new-highlight">--</div>
+                    <div class="metric-subtitle">Added in the last 24 hours</div>
+                </div>
+
+                <div class="metric-card">
+                    <div class="metric-title">Fresher Friendly</div>
+                    <div id="metricFresherCount" class="metric-value">--</div>
+                    <div class="metric-subtitle">0–2 Years & Trainee roles</div>
+                </div>
+
+                <div class="metric-card">
+                    <div class="metric-title">Top Locations</div>
+                    <div class="metric-value small-text">Bengaluru · Pune · Hyd</div>
+                    <div class="metric-subtitle">Including India Remote</div>
+                </div>
+            </section>
+
+            <!-- Filters & Controls Ribbon -->
+            <section class="controls-card">
+                <div class="controls-grid">
+                    <!-- Search Input -->
+                    <div class="control-item search-item">
+                        <label for="searchInput">Search</label>
+                        <div class="search-wrapper">
+                            <input type="text" id="searchInput" placeholder="Search Java jobs, skills or companies...">
+                            <span class="search-icon">🔍</span>
+                        </div>
+                    </div>
+
+                    <!-- Source Filter -->
+                    <div class="control-item">
+                        <label for="sourceFilter">Source</label>
+                        <select id="sourceFilter">
+                            <option value="">All Sources</option>
+                            <option value="LinkedIn">LinkedIn</option>
+                            <option value="Shine">Shine</option>
+                            <option value="Greenhouse">Greenhouse</option>
+                            <option value="Jobicy">Jobicy</option>
+                            <option value="Remotive">Remotive</option>
+                            <option value="Ashby">Ashby</option>
+                            <option value="Indeed">Indeed</option>
+                            <option value="Naukri">Naukri</option>
+                            <option value="Hiring Cafe">Hiring Cafe</option>
+                            <option value="Wellfound">Wellfound</option>
+                            <option value="Company Careers">Company Careers</option>
+                        </select>
+                    </div>
+
+                    <!-- Location Filter -->
+                    <div class="control-item">
+                        <label for="locationFilter">Location</label>
+                        <select id="locationFilter">
+                            <option value="">All India Locations</option>
+                            <option value="Bengaluru">Bengaluru / Bangalore</option>
+                            <option value="Pune">Pune</option>
+                            <option value="Hyderabad">Hyderabad</option>
+                            <option value="Gurugram">Gurugram / Gurgaon</option>
+                            <option value="Noida">Noida / Delhi NCR</option>
+                            <option value="Chennai">Chennai</option>
+                            <option value="Mumbai">Mumbai / Navi Mumbai</option>
+                            <option value="Kolkata">Kolkata</option>
+                            <option value="Ahmedabad">Ahmedabad / Gujarat</option>
+                            <option value="Kochi">Kochi / Kerala</option>
+                            <option value="Indore">Indore / Bhopal (MP)</option>
+                            <option value="Jaipur">Jaipur / Rajasthan</option>
+                            <option value="Chandigarh">Chandigarh / Mohali</option>
+                            <option value="Remote">Remote / WFH (India)</option>
+                        </select>
+                    </div>
+
+                    <!-- Experience Filter -->
+                    <div class="control-item">
+                        <label for="experienceFilter">Experience</label>
+                        <select id="experienceFilter">
+                            <option value="">All Experience</option>
+                            <option value="fresher">Fresher Only</option>
+                            <option value="0-1">0–1 Years</option>
+                            <option value="0-2">0–2 Years</option>
+                            <option value="internship">Internship</option>
+                        </select>
+                    </div>
+
+                    <!-- Sort Filter -->
+                    <div class="control-item">
+                        <label for="sortFilter">Sort By</label>
+                        <select id="sortFilter">
+                            <option value="posted_desc">Latest Posted Date</option>
+                            <option value="discovered_desc">Recently Discovered</option>
+                            <option value="relevance_desc">Highest Relevance Score</option>
+                        </select>
+                    </div>
+
+                    <!-- Reset & Refresh Actions -->
+                    <div class="control-item action-buttons">
+                        <button id="resetFiltersBtn" class="btn btn-secondary" title="Clear all search queries and filters">Reset</button>
+                        <button id="refreshJobsBtn" class="btn btn-outline" title="Refresh job listings">↻ Refresh</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Jobs Listing Table Section -->
+            <section class="table-card">
+                <div class="table-header-info">
+                    <div id="resultsCount" class="results-text">Loading jobs...</div>
+                    <div class="table-legend">
+                        <span class="legend-badge fresher">Fresher Friendly</span>
+                        <span class="legend-badge java">Java Ecosystem</span>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="jobs-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 28%;">Job Title & Role</th>
+                                <th style="width: 16%;">Company</th>
+                                <th style="width: 14%;">Location</th>
+                                <th style="width: 12%;">Experience</th>
+                                <th style="width: 10%;">Source</th>
+                                <th style="width: 8%;">Match</th>
+                                <th style="width: 12%;">Dates</th>
+                                <th style="width: 10%; text-align: right;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="jobsTableBody">
+                            <!-- Injected by script.js -->
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Empty State -->
+                <div id="emptyState" class="empty-state hidden">
+                    <div class="empty-icon">🔎</div>
+                    <h3>No matching Java fresher jobs found</h3>
+                    <p>Try clearing your search terms or adjusting the filters.</p>
+                    <button id="emptyResetBtn" class="btn btn-secondary">Clear All Filters</button>
+                </div>
+
+                <!-- Loading Spinner State -->
+                <div id="loadingState" class="loading-state">
+                    <div class="spinner"></div>
+                    <p>Fetching jobs from Supabase...</p>
+                </div>
+
+                <!-- Pagination Footer -->
+                <div class="pagination-footer">
+                    <div id="paginationInfo" class="pagination-info">Showing 0-0 of 0</div>
+                    <div class="pagination-controls">
+                        <button id="prevPageBtn" class="btn btn-sm btn-outline" disabled>← Previous</button>
+                        <span id="currentPageIndicator" class="page-number">Page 1</span>
+                        <button id="nextPageBtn" class="btn btn-sm btn-outline" disabled>Next →</button>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- JOB DETAILS MODAL -->
+        <div id="jobModal" class="modal-backdrop hidden">
+            <div class="modal-card">
+                <div class="modal-header">
+                    <div>
+                        <span id="modalSourceBadge" class="badge">Source</span>
+                        <h2 id="modalJobTitle">Job Title</h2>
+                        <div id="modalMeta" class="modal-meta">Company · Location · Experience</div>
+                    </div>
+                    <button id="closeModalBtn" class="close-btn" aria-label="Close modal">&times;</button>
+                </div>
+
+                <div class="modal-body">
+                    <div class="modal-info-bar">
+                        <div><strong>Match Score:</strong> <span id="modalRelevance">--</span></div>
+                        <div><strong>Posted Date:</strong> <span id="modalPosted">--</span></div>
+                        <div><strong>Discovered Date:</strong> <span id="modalDiscovered">--</span></div>
+                    </div>
+
+                    <div class="modal-description-section">
+                        <h4>Job Description Preview</h4>
+                        <div id="modalDescription" class="modal-description-content"></div>
+                    </div>
+                </div>
+
+                <div class="modal-footer">
+                    <button id="modalDismissBtn" class="btn btn-secondary">Close</button>
+                    <a id="modalApplyBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+                        Apply Now on Original Site ↗
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Supabase JS Client SDK via CDN (Official v2) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Public Configuration -->
+    <script src="config.js"></script>
+    <!-- Main Dashboard Controller -->
+    <script src="script.js"></script>
+</body>
+</html>
+

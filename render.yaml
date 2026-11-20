@@ -1,29 +1,8 @@
 services:
   # Static Frontend Dashboard
+  # 100% Free on Render — NEVER requires credit card or payment information
   - type: web
     name: java-job-dashboard
     runtime: static
     buildCommand: ""
     staticPublishPath: ./frontend
-
-  # Automated Python Job Aggregator (Cron Job)
-  - type: cron
-    name: java-job-fetcher
-    runtime: python
-    schedule: "*/3 * * * *"
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m scraper.main
-    envVars:
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SECRET_KEY
-        sync: false
-      - key: SENDER_EMAIL
-        sync: false
-      - key: SENDER_APP_PASSWORD
-        sync: false
-      - key: RECEIVER_EMAIL
-        sync: false
-      - key: INCLUDE_INTERNSHIPS
-        value: "true"
-

@@ -1,0 +1,39 @@
+name: Automated Java Job Fetcher
+
+on:
+  schedule:
+    # Runs automatically every 15 minutes (100% free on GitHub Actions)
+    - cron: '*/15 * * * *'
+  workflow_dispatch: # Allows you to click "Run workflow" manually anytime from GitHub UI!
+
+jobs:
+  scrape-jobs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Execute Java Job Pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
+          SENDER_APP_PASSWORD: ${{ secrets.SENDER_APP_PASSWORD }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          INCLUDE_INTERNSHIPS: "true"
+          MAX_JOB_AGE_HOURS: "24"
+        run: |
+          python -m scraper.main
+

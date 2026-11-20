@@ -7,8 +7,11 @@ import os
 from typing import List, Tuple
 from dotenv import load_dotenv
 
-# Load .env file if available locally
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
 # Supabase Credentials
 SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")

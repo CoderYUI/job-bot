@@ -24,7 +24,7 @@ RECEIVER_EMAIL: str = os.getenv("RECEIVER_EMAIL", "").strip()
 
 # SMTP Configuration
 SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
-SMTP_PORT: int = int(os.getenv("SMTP_PORT", "465"))
+SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
 
 # Scraper Settings
 INCLUDE_INTERNSHIPS: bool = os.getenv("INCLUDE_INTERNSHIPS", "true").lower() in ("true", "1", "yes")

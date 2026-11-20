@@ -5,9 +5,11 @@ Respects:
   - If no new jobs are discovered, NO email is sent.
   - Groups all newly inserted jobs in a single elegant HTML email digest per run.
   - Logs successful sends and failures in the Supabase email_logs table.
+  - Cloud-resilient: supports port 587 (STARTTLS), port 465 (SSL), and automatic IPv4 fallback.
 """
 
 import smtplib
+import socket
 import logging
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -106,13 +108,58 @@ def generate_email_html(jobs: List[Dict[str, Any]]) -> str:
 
             <!-- Footer -->
             <div style="margin-top:32px;text-align:center;font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;padding-top:16px;">
-                Automated update from your Render Cron Java Job Fetcher.<br>
+                Automated update from your Java Job Tracker.<br>
                 Filtered for: Core Java / Spring Boot · Freshers & 0-2 Yrs · India Locations
             </div>
         </div>
     </body>
     </html>
     """
+
+
+def get_resilient_smtp_connection():
+    """
+    Establishes an SMTP connection compatible with cloud providers (like Render)
+    that block port 465 or have IPv6 routing issues.
+    Tries Port 587 (STARTTLS) first, then Port 465 (SSL), with IPv4 fallback.
+    """
+    # Priority order: 587 (STARTTLS) first for Render compatibility, then 465 (SSL)
+    ports = [587, 465] if SMTP_PORT in (465, 587) else [SMTP_PORT, 587, 465]
+    last_exception = None
+
+    for port in ports:
+        try:
+            logger.info(f"Connecting to SMTP server {SMTP_HOST}:{port}...")
+            if port == 465:
+                server = smtplib.SMTP_SSL(SMTP_HOST, port, timeout=20)
+            else:
+                server = smtplib.SMTP(SMTP_HOST, port, timeout=20)
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+            return server
+        except Exception as e:
+            logger.warning(f"Connection to {SMTP_HOST}:{port} failed: {e}. Trying next option...")
+            last_exception = e
+
+    # Fallback: force IPv4 address resolution (fixes [Errno 101] Network unreachable on Linux containers)
+    try:
+        logger.info("Attempting IPv4 resolution fallback for SMTP...")
+        addr_info = socket.getaddrinfo(SMTP_HOST, 587, socket.AF_INET, socket.SOCK_STREAM)
+        if addr_info:
+            ipv4_ip = addr_info[0][4][0]
+            logger.info(f"Connecting directly to IPv4: {ipv4_ip}:587...")
+            server = smtplib.SMTP(ipv4_ip, 587, timeout=20)
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            return server
+    except Exception as e:
+        last_exception = e
+
+    if last_exception:
+        raise last_exception
+    raise RuntimeError("Unable to establish SMTP connection.")
 
 
 def send_new_jobs_email(new_jobs: List[Dict[str, Any]]) -> bool:
@@ -141,13 +188,7 @@ def send_new_jobs_email(new_jobs: List[Dict[str, Any]]) -> bool:
     msg.attach(MIMEText(html_content, "html"))
 
     try:
-        logger.info(f"Connecting to SMTP server {SMTP_HOST}:{SMTP_PORT} to deliver alert for {jobs_count} jobs...")
-        if SMTP_PORT == 465:
-            server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15)
-        else:
-            server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15)
-            server.starttls()
-
+        server = get_resilient_smtp_connection()
         server.login(SENDER_EMAIL, SENDER_APP_PASSWORD)
         server.sendmail(SENDER_EMAIL, [RECEIVER_EMAIL], msg.as_string())
         server.quit()
@@ -176,4 +217,3 @@ def send_new_jobs_email(new_jobs: List[Dict[str, Any]]) -> bool:
                     error_message=error_msg
                 )
         return False
-

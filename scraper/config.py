@@ -17,10 +17,15 @@ except ImportError:
 SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SECRET_KEY: str = os.getenv("SUPABASE_SECRET_KEY", "").strip()
 
-# Email Notifications (Gmail SMTP)
+# Email Notifications (Gmail SMTP or HTTPS Webhook / API)
 SENDER_EMAIL: str = os.getenv("SENDER_EMAIL", "").strip()
 SENDER_APP_PASSWORD: str = os.getenv("SENDER_APP_PASSWORD", "").strip().replace(" ", "")
 RECEIVER_EMAIL: str = os.getenv("RECEIVER_EMAIL", "").strip()
+
+# HTTPS Email Delivery (Render Free Web Services block outbound SMTP ports 25, 465, 587; HTTPS port 443 is open)
+GMAIL_WEBHOOK_URL: str = os.getenv("GMAIL_WEBHOOK_URL", "").strip()
+RESEND_API_KEY: str = os.getenv("RESEND_API_KEY", "").strip()
+RESEND_FROM_EMAIL: str = os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip()
 
 # SMTP Configuration
 SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
@@ -48,12 +53,13 @@ def validate_config(require_email: bool = False) -> Tuple[bool, List[str]]:
         missing.append("SUPABASE_SECRET_KEY")
 
     if require_email:
-        if not SENDER_EMAIL:
-            missing.append("SENDER_EMAIL")
-        if not SENDER_APP_PASSWORD:
-            missing.append("SENDER_APP_PASSWORD")
         if not RECEIVER_EMAIL:
             missing.append("RECEIVER_EMAIL")
+        if not GMAIL_WEBHOOK_URL and not RESEND_API_KEY:
+            if not SENDER_EMAIL:
+                missing.append("SENDER_EMAIL (or GMAIL_WEBHOOK_URL / RESEND_API_KEY)")
+            if not SENDER_APP_PASSWORD:
+                missing.append("SENDER_APP_PASSWORD (or GMAIL_WEBHOOK_URL / RESEND_API_KEY)")
 
     return len(missing) == 0, missing
 

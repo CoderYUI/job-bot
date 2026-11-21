@@ -1,16 +1,20 @@
 """
-Email notification service using Gmail SMTP.
+Email notification service supporting:
+1. Google Apps Script Webhook (Port 443 HTTPS - recommended for Render Free tier to bypass SMTP port blocks)
+2. Resend API (Port 443 HTTPS)
+3. Direct Gmail SMTP (Port 587 / 465)
+
 Sends consolidated digest alerts for newly discovered Java fresher jobs.
 Respects:
   - If no new jobs are discovered, NO email is sent.
   - Groups all newly inserted jobs in a single elegant HTML email digest per run.
   - Logs successful sends and failures in the Supabase email_logs table.
-  - Cloud-resilient: supports port 587 (STARTTLS), port 465 (SSL), and automatic IPv4 fallback.
 """
 
 import smtplib
 import socket
 import logging
+import requests
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import List, Dict, Any
@@ -22,6 +26,9 @@ from scraper.config import (
     SMTP_HOST,
     SMTP_PORT,
     DASHBOARD_URL,
+    GMAIL_WEBHOOK_URL,
+    RESEND_API_KEY,
+    RESEND_FROM_EMAIL,
 )
 from scraper.database import db
 
@@ -166,54 +173,129 @@ def send_new_jobs_email(new_jobs: List[Dict[str, Any]]) -> bool:
     """
     Sends a single consolidated email alert containing all newly discovered jobs.
     If new_jobs is empty, does nothing and returns False.
-    Records email_logs entries for each job.
+    Tries in priority order:
+      1. Google Apps Script Webhook (Port 443 HTTPS - ideal for Render Free tier)
+      2. Resend API (Port 443 HTTPS)
+      3. Direct Gmail SMTP (Port 587/465)
+    Records email_logs entries for each job in Supabase.
     """
     if not new_jobs:
         logger.info("No new jobs to notify. Skipping email transmission.")
         return False
 
-    if not SENDER_EMAIL or not SENDER_APP_PASSWORD or not RECEIVER_EMAIL:
-        logger.warning("Email credentials missing in configuration (SENDER_EMAIL / SENDER_APP_PASSWORD / RECEIVER_EMAIL). Skipping email.")
+    if not RECEIVER_EMAIL:
+        logger.warning("RECEIVER_EMAIL is not configured. Skipping email.")
         return False
 
     jobs_count = len(new_jobs)
     subject = f"🔔 [Java Jobs] {jobs_count} New Java Fresher Job{'s' if jobs_count > 1 else ''} Discovered"
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"Java Job Tracker <{SENDER_EMAIL}>"
-    msg["To"] = RECEIVER_EMAIL
-
     html_content = generate_email_html(new_jobs)
-    msg.attach(MIMEText(html_content, "html"))
 
-    try:
-        server = get_resilient_smtp_connection()
-        server.login(SENDER_EMAIL, SENDER_APP_PASSWORD)
-        server.sendmail(SENDER_EMAIL, [RECEIVER_EMAIL], msg.as_string())
-        server.quit()
-        logger.info(f"Successfully delivered email digest for {jobs_count} jobs to {RECEIVER_EMAIL}!")
+    # -------------------------------------------------------------
+    # Method 1: Google Apps Script Webhook (HTTPS Port 443)
+    # Render Free tier allows all outbound HTTPS traffic!
+    # Sends directly through the user's Gmail without SMTP restrictions.
+    # -------------------------------------------------------------
+    if GMAIL_WEBHOOK_URL:
+        try:
+            logger.info("Attempting email dispatch via Google Apps Script HTTPS Webhook (Port 443)...")
+            payload = {
+                "to": RECEIVER_EMAIL,
+                "subject": subject,
+                "html": html_content,
+            }
+            resp = requests.post(
+                GMAIL_WEBHOOK_URL,
+                json=payload,
+                headers={"Content-Type": "application/json"},
+                timeout=30,
+                allow_redirects=True,
+            )
+            if resp.status_code in (200, 201, 302):
+                logger.info(f"Successfully delivered email digest for {jobs_count} jobs via Google Apps Script to {RECEIVER_EMAIL}!")
+                for job in new_jobs:
+                    job_id = job.get("id")
+                    if job_id:
+                        db.log_email_attempt(job_id=job_id, recipient_email=RECEIVER_EMAIL, status="sent")
+                return True
+            else:
+                logger.warning(f"Google Apps Script Webhook returned HTTP {resp.status_code}: {resp.text[:200]}")
+        except Exception as e:
+            logger.warning(f"Google Apps Script Webhook error: {e}. Trying fallback methods...")
 
-        # Log success in Supabase email_logs
-        for job in new_jobs:
-            job_id = job.get("id")
-            if job_id:
-                db.log_email_attempt(job_id=job_id, recipient_email=RECEIVER_EMAIL, status="sent")
+    # -------------------------------------------------------------
+    # Method 2: Resend API (HTTPS Port 443)
+    # -------------------------------------------------------------
+    if RESEND_API_KEY:
+        try:
+            logger.info("Attempting email dispatch via Resend HTTPS API (Port 443)...")
+            headers = {
+                "Authorization": f"Bearer {RESEND_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "from": RESEND_FROM_EMAIL,
+                "to": [RECEIVER_EMAIL],
+                "subject": subject,
+                "html": html_content,
+            }
+            resp = requests.post("https://api.resend.com/emails", json=payload, headers=headers, timeout=30)
+            if resp.status_code in (200, 201):
+                logger.info(f"Successfully delivered email digest for {jobs_count} jobs via Resend to {RECEIVER_EMAIL}!")
+                for job in new_jobs:
+                    job_id = job.get("id")
+                    if job_id:
+                        db.log_email_attempt(job_id=job_id, recipient_email=RECEIVER_EMAIL, status="sent")
+                return True
+            else:
+                logger.warning(f"Resend API returned HTTP {resp.status_code}: {resp.text[:200]}")
+        except Exception as e:
+            logger.warning(f"Resend API error: {e}. Trying fallback methods...")
 
-        return True
+    # -------------------------------------------------------------
+    # Method 3: Direct Gmail SMTP (Port 587 / 465)
+    # Note: Render Free Web Services block outbound raw SMTP sockets.
+    # This works in local environments, CI/CD, or servers where SMTP is open.
+    # -------------------------------------------------------------
+    if SENDER_EMAIL and SENDER_APP_PASSWORD:
+        try:
+            logger.info(f"Attempting email dispatch via SMTP ({SMTP_HOST}:{SMTP_PORT})...")
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = subject
+            msg["From"] = f"Java Job Tracker <{SENDER_EMAIL}>"
+            msg["To"] = RECEIVER_EMAIL
+            msg.attach(MIMEText(html_content, "html"))
 
-    except Exception as e:
-        error_msg = str(e)
-        logger.error(f"Failed to send email notification via Gmail SMTP: {error_msg}")
+            server = get_resilient_smtp_connection()
+            server.login(SENDER_EMAIL, SENDER_APP_PASSWORD)
+            server.sendmail(SENDER_EMAIL, [RECEIVER_EMAIL], msg.as_string())
+            server.quit()
+            logger.info(f"Successfully delivered email digest for {jobs_count} jobs via SMTP to {RECEIVER_EMAIL}!")
 
-        # Log failed attempts in database so jobs aren't lost and can be retried
-        for job in new_jobs:
-            job_id = job.get("id")
-            if job_id:
-                db.log_email_attempt(
-                    job_id=job_id,
-                    recipient_email=RECEIVER_EMAIL,
-                    status="failed",
-                    error_message=error_msg
-                )
-        return False
+            for job in new_jobs:
+                job_id = job.get("id")
+                if job_id:
+                    db.log_email_attempt(job_id=job_id, recipient_email=RECEIVER_EMAIL, status="sent")
+            return True
+
+        except Exception as e:
+            error_msg = str(e)
+            logger.error(f"Direct SMTP connection failed: {error_msg}")
+
+    # If all configured transports failed
+    failure_msg = (
+        "Email delivery failed: Render Free blocks raw SMTP ports 25, 465, and 587. "
+        "To receive email alerts on Render Free, configure GMAIL_WEBHOOK_URL (Google Apps Script HTTPS) "
+        "or RESEND_API_KEY (Resend API HTTPS)."
+    )
+    logger.error(failure_msg)
+    for job in new_jobs:
+        job_id = job.get("id")
+        if job_id:
+            db.log_email_attempt(
+                job_id=job_id,
+                recipient_email=RECEIVER_EMAIL,
+                status="failed",
+                error_message=failure_msg,
+            )
+    return False

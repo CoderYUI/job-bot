@@ -1,7 +1,3 @@
--- ==============================================================================
--- Java Fresher Job Tracker: Supabase PostgreSQL Schema
--- ==============================================================================
--- Run in Supabase Dashboard -> SQL Editor -> New Query.
 
 CREATE TABLE IF NOT EXISTS public.jobs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

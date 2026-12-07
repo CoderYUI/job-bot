@@ -23,7 +23,7 @@ RECEIVER_EMAIL: str = os.getenv("RECEIVER_EMAIL", "").strip()
 # Scraper Settings
 INCLUDE_INTERNSHIPS: bool = os.getenv("INCLUDE_INTERNSHIPS", "true").lower() in ("true", "1", "yes")
 REQUEST_TIMEOUT: int = int(os.getenv("REQUEST_TIMEOUT", "15"))
-MAX_JOB_AGE_HOURS: int = int(os.getenv("MAX_JOB_AGE_HOURS", "24"))
+MAX_JOB_AGE_HOURS: int = int(os.getenv("MAX_JOB_AGE_HOURS", "48"))
 
 # Optional Dashboard URL to include in email alerts
 DASHBOARD_URL: str = os.getenv("DASHBOARD_URL", "").strip()

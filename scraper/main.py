@@ -36,6 +36,7 @@ def run_pipeline() -> int:
     log_id = db.log_scraper_start(source.name)
     newly_saved_jobs: List[Dict[str, Any]] = []
     source_found = 0
+    stats = {"stale": 0, "not_java": 0, "not_india": 0, "senior": 0, "not_fresher": 0}
 
     try:
         raw_jobs = source.fetch_jobs()
@@ -44,16 +45,20 @@ def run_pipeline() -> int:
         for raw_job in raw_jobs:
             job = normalize_job(raw_job)
             if not job:
+                stats["stale"] += 1
                 continue
 
-            # Must match Java ecosystem, India location, non-senior, and fresher/0-1/trainee/new-grad
             if not job.get("is_java_related"):
+                stats["not_java"] += 1
                 continue
             if not is_india_job(job.get("location", ""), job.get("job_title", ""), job.get("description", "")):
+                stats["not_india"] += 1
                 continue
             if is_senior_position(job.get("job_title", ""), job.get("experience", ""), job.get("description", "")):
+                stats["senior"] += 1
                 continue
             if not job.get("is_fresher_friendly"):
+                stats["not_fresher"] += 1
                 continue
 
             saved_job = db.insert_if_new(job)
@@ -61,7 +66,11 @@ def run_pipeline() -> int:
                 newly_saved_jobs.append(saved_job)
 
         db.log_scraper_finish(log_id=log_id, jobs_found=source_found, jobs_added=len(newly_saved_jobs), status="completed")
-        logger.info(f"Completed LinkedIn: {source_found} candidates checked, {len(newly_saved_jobs)} newly inserted.")
+        logger.info(
+            f"Completed LinkedIn: {source_found} new candidates -> {len(newly_saved_jobs)} inserted "
+            f"(filtered: stale={stats['stale']}, not_java={stats['not_java']}, "
+            f"not_india={stats['not_india']}, senior={stats['senior']}, not_fresher={stats['not_fresher']})."
+        )
 
     except Exception as error:
         logger.exception(f"Pipeline error: {error}")

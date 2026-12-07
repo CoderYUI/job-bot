@@ -39,11 +39,13 @@ NON_JAVA_SPECIALIZATION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Reject explicit 2+ / 3+ years of experience (allow 0-1, 0-2, 1 year)
+# Reject explicit 3+ / 4-7 / 5+ years of experience (does NOT match "0-2", "0-3", or "20 years old company")
 SENIOR_YEARS_PATTERN = re.compile(
-    r'\b(?:[3-9]|\d{2,})\s*(?:\+|-|–|to)?\s*(?:\d+)?\s*(?:years?|yrs?)\b|'
-    r'\b2\s*\+\s*(?:years?|yrs?)\b|'
-    r'\bmid-senior\s*level\b',
+    r'(?<!0-)(?<!0 - )(?<!0 to )(?<!1-)(?<!1 - )(?<!1 to )'
+    r'\b(?:[3-9]|\d{2,})\s*\+\s*(?:years?|yrs?)\b|'
+    r'\b(?:[3-9]|\d{2,})\s*(?:-|–|to)\s*(?:\d+)\s*(?:years?|yrs?)\b|'
+    r'\b(?:minimum|at\s+least|min\.?)\s*(?:[3-9]|\d{2,})\s*(?:years?|yrs?)\b|'
+    r'\b2\s*\+\s*(?:years?|yrs?)\b',
     re.IGNORECASE,
 )
 
@@ -58,8 +60,9 @@ FRESHER_TITLE_PATTERN = re.compile(
 
 FRESHER_DESC_PATTERN = re.compile(
     r'\b(fresher|freshers|0\s*(?:-|–|to)\s*[12]\s*(?:years?|yrs?)?|0\s*(?:years?|yrs?)|'
+    r'0\s*(?:-|–|to)\s*3\s*(?:years?|yrs?)|1\s*(?:year|yr)\s*(?:of\s+)?(?:exp|experience)?|'
     r'trainee|new\s*grad(?:uate)?|recent\s*grad(?:uate)?|graduate\s*(?:engineer|trainee)|'
-    r'entry\s*level|entry-level|no\s*experience\s*(?:required)?|'
+    r'entry\s*level|entry-level|junior|associate|no\s*experience\s*(?:required)?|'
     r'batch\s*(?:202[4-7])|campus\s*(?:hiring|placement)|intern|internship)\b',
     re.IGNORECASE,
 )
@@ -123,12 +126,19 @@ def is_india_job(location: str, title: str = "", description: str = "") -> bool:
 
 
 def is_senior_position(title: str, experience_text: str = "", description: str = "") -> bool:
-    """Returns True if title, experience label, or description indicates a senior/experienced role."""
+    """Returns True if title or description clearly indicates an experienced/senior role."""
     if SENIOR_TITLE_PATTERN.search(title):
         return True
 
-    combined_exp = f"{experience_text} {description}".lower()
-    if SENIOR_YEARS_PATTERN.search(combined_exp):
+    combined = f"{title} {description}".lower()
+    has_fresher_signal = bool(FRESHER_TITLE_PATTERN.search(title) or FRESHER_DESC_PATTERN.search(combined))
+
+    # If LinkedIn marked it Mid-Senior level but description has no fresher signal, reject it
+    if "mid-senior" in experience_text.lower() and not has_fresher_signal:
+        return True
+
+    # Reject explicit 3+ / 3-5 years requirements unless overridden by explicit fresher/0-1 wording
+    if SENIOR_YEARS_PATTERN.search(description) and not has_fresher_signal:
         return True
 
     return False

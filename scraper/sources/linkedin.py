@@ -1,13 +1,13 @@
 """
 LinkedIn guest job search connector (India, past 24 hours).
-Uses the user's primary search filter plus focused fresher/0-1/trainee/new-graduate varieties,
-and fetches real job descriptions so experienced roles are accurately filtered out.
+Combines the user's primary search query with proven entry-level India queries,
+and fetches real job descriptions when available to filter out experienced roles.
 """
 
 import re
 import time
 import logging
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Tuple
 import requests
 from bs4 import BeautifulSoup
 
@@ -23,19 +23,22 @@ COMMON_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-# Focused past-24h India queries (primary user filter + fresher/entry-level variations)
+# Tuple: (search_url, is_entry_level_query)
 SEARCH_QUERIES = [
-    # Primary query: java, software engineering, backend (past 24h + salary/region filter)
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java%2Csoftware%20engineering%2Cbackend&location=India&f_TPR=r86400&f_SAL=f_SA_id_227001%3A276001&start=0",
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java%2Csoftware%20engineering%2Cbackend&location=India&f_TPR=r86400&f_SAL=f_SA_id_227001%3A276001&start=25",
-    # Entry-level & fresher variations
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+fresher&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+0-1+years&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+trainee+OR+new+graduate&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
-    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=junior+java+developer&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
+    # User's primary query (java, software engineering, backend, past 24h)
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java%2Csoftware%20engineering%2Cbackend&location=India&f_TPR=r86400&f_SAL=f_SA_id_227001%3A276001&start=0", False),
+    # Proven high-yield India entry-level & fresher queries (f_E=1,2 -> Internship + Entry level)
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=India&f_TPR=r86400&f_E=1%2C2&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=India&f_TPR=r86400&f_E=1%2C2&start=25", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Backend+Developer&location=India&f_TPR=r86400&f_E=1%2C2&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Software+Engineer+Java&location=India&f_TPR=r86400&f_E=1%2C2&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Fresher&location=India&f_TPR=r86400&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Junior+Java+Developer&location=India&f_TPR=r86400&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Trainee&location=India&f_TPR=r86400&start=0", True),
+    ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Associate+Software+Engineer+Java&location=India&f_TPR=r86400&start=0", True),
 ]
 
-MAX_DETAIL_FETCHES = 30
+MAX_DETAIL_FETCHES = 35
 
 
 def _extract_numeric_job_id(urn: str, job_url: str) -> str:
@@ -48,10 +51,7 @@ def _extract_numeric_job_id(urn: str, job_url: str) -> str:
 
 
 def _fetch_job_details(session: requests.Session, job_id: str) -> Tuple[str, str]:
-    """
-    Fetches the actual job description and seniority label from LinkedIn's guest jobPosting endpoint.
-    Returns (description_html_or_text, seniority_text).
-    """
+    """Fetches real job description and seniority criteria from LinkedIn's guest jobPosting endpoint."""
     if not job_id:
         return "", ""
 
@@ -85,15 +85,19 @@ class LinkedInSource:
     def fetch_jobs(self) -> List[Dict[str, Any]]:
         raw_jobs: List[Dict[str, Any]] = []
         seen_urls = set()
+        total_cards = 0
+        skipped_existing = 0
+        skipped_senior_title = 0
         detail_fetches = 0
 
         with requests.Session() as session:
             session.headers.update(COMMON_HEADERS)
 
-            for url in SEARCH_QUERIES:
+            for url, is_entry_query in SEARCH_QUERIES:
                 try:
                     res = session.get(url, timeout=REQUEST_TIMEOUT)
                     if res.status_code != 200 or not res.text.strip():
+                        logger.debug(f"LinkedIn search returned HTTP {res.status_code} for {url}")
                         continue
 
                     soup = BeautifulSoup(res.text, "html.parser")
@@ -115,11 +119,13 @@ class LinkedInSource:
                         if not title or not job_url or job_url in seen_urls:
                             continue
                         seen_urls.add(job_url)
+                        total_cards += 1
 
-                        # Skip obvious senior titles and jobs already saved in Supabase
                         if SENIOR_TITLE_PATTERN.search(title):
+                            skipped_senior_title += 1
                             continue
                         if db.job_exists(self.name, job_url):
+                            skipped_existing += 1
                             continue
 
                         job_id = _extract_numeric_job_id(card.get("data-entity-urn", ""), job_url)
@@ -130,6 +136,12 @@ class LinkedInSource:
                             description, seniority = _fetch_job_details(session, job_id)
                             detail_fetches += 1
                             time.sleep(0.25)
+
+                        # Fallback if detail fetch was empty/rate-limited on entry-level queries
+                        if not description and is_entry_query:
+                            description = f"LinkedIn entry-level Java search result: {title} at {company} in {location}."
+                            if not seniority:
+                                seniority = "Entry level"
 
                         raw_jobs.append({
                             "source": self.name,
@@ -147,5 +159,9 @@ class LinkedInSource:
                 except Exception as e:
                     logger.warning(f"Error querying LinkedIn search: {e}")
 
-        logger.info(f"LinkedIn fetched {len(raw_jobs)} new candidate listings ({detail_fetches} descriptions checked).")
+        logger.info(
+            f"LinkedIn scanned {total_cards} unique cards -> "
+            f"{skipped_existing} already in DB, {skipped_senior_title} senior titles skipped, "
+            f"{len(raw_jobs)} new candidates ({detail_fetches} descriptions checked)."
+        )
         return raw_jobs

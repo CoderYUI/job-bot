@@ -1,16 +1,19 @@
 """
-LinkedIn guest job search connector.
-Fetches public entry-level Java positions in India across major tech cities:
-Hyderabad, Bengaluru, Pune, Delhi NCR, Noida, Gurgaon, Chennai, Mumbai, Kolkata, and Pan-India.
-Strictly filtered for the past 24 hours (f_TPR=r86400).
+LinkedIn guest job search connector (India, past 24 hours).
+Uses the user's primary search filter plus focused fresher/0-1/trainee/new-graduate varieties,
+and fetches real job descriptions so experienced roles are accurately filtered out.
 """
 
+import re
+import time
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Tuple
 import requests
 from bs4 import BeautifulSoup
 
 from scraper.config import REQUEST_TIMEOUT
+from scraper.database import db
+from scraper.filters import SENIOR_TITLE_PATTERN
 
 logger = logging.getLogger("job_tracker.sources.linkedin")
 
@@ -20,87 +23,129 @@ COMMON_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+# Focused past-24h India queries (primary user filter + fresher/entry-level variations)
+SEARCH_QUERIES = [
+    # Primary query: java, software engineering, backend (past 24h + salary/region filter)
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java%2Csoftware%20engineering%2Cbackend&location=India&f_TPR=r86400&f_SAL=f_SA_id_227001%3A276001&start=0",
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java%2Csoftware%20engineering%2Cbackend&location=India&f_TPR=r86400&f_SAL=f_SA_id_227001%3A276001&start=25",
+    # Entry-level & fresher variations
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+fresher&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+0-1+years&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+trainee+OR+new+graduate&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
+    "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=junior+java+developer&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
+]
+
+MAX_DETAIL_FETCHES = 30
+
+
+def _extract_numeric_job_id(urn: str, job_url: str) -> str:
+    """Extracts the numeric LinkedIn job ID from URN or job URL."""
+    for value in (urn, job_url):
+        match = re.search(r'(\d{6,})', value or "")
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _fetch_job_details(session: requests.Session, job_id: str) -> Tuple[str, str]:
+    """
+    Fetches the actual job description and seniority label from LinkedIn's guest jobPosting endpoint.
+    Returns (description_html_or_text, seniority_text).
+    """
+    if not job_id:
+        return "", ""
+
+    detail_url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
+    try:
+        res = session.get(detail_url, timeout=REQUEST_TIMEOUT)
+        if res.status_code != 200 or not res.text.strip():
+            return "", ""
+
+        soup = BeautifulSoup(res.text, "html.parser")
+        desc_tag = soup.find("div", class_="show-more-less-html__markup")
+        description = desc_tag.get_text(separator=" ", strip=True) if desc_tag else ""
+
+        seniority = ""
+        for item in soup.find_all("li", class_="description__job-criteria-item"):
+            header = item.find("h3")
+            val = item.find("span", class_="description__job-criteria-text")
+            if header and val and "seniority" in header.get_text(strip=True).lower():
+                seniority = val.get_text(strip=True)
+                break
+
+        return description, seniority
+    except Exception as e:
+        logger.debug(f"Could not fetch details for LinkedIn job {job_id}: {e}")
+        return "", ""
+
 
 class LinkedInSource:
     name = "LinkedIn"
 
     def fetch_jobs(self) -> List[Dict[str, Any]]:
-        raw_jobs = []
-        # Target fresh (past 24h) Java entry level positions across Indian IT hubs
-        search_queries = [
-            # Hyderabad
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Hyderabad&f_TPR=r86400&f_E=1%2C2&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Fresher&location=Hyderabad&f_TPR=r86400&start=0",
-            # Bengaluru
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Bengaluru&f_TPR=r86400&f_E=1%2C2&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Fresher&location=Bengaluru&f_TPR=r86400&start=0",
-            # Pune
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Pune&f_TPR=r86400&f_E=1%2C2&start=0",
-            # Delhi NCR / Noida / Gurgaon
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Noida&f_TPR=r86400&f_E=1%2C2&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Gurgaon&f_TPR=r86400&f_E=1%2C2&start=0",
-            # Chennai
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Chennai&f_TPR=r86400&f_E=1%2C2&start=0",
-            # Mumbai
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Developer&location=Mumbai&f_TPR=r86400&f_E=1%2C2&start=0",
-            # Pan-India Paginated
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Fresher&location=India&f_TPR=r86400&f_E=1%2C2&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Fresher&location=India&f_TPR=r86400&f_E=1%2C2&start=25",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Junior+Java+Developer&location=India&f_TPR=r86400&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Java+Spring+Boot+Fresher&location=India&f_TPR=r86400&start=0",
-            "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Associate+Software+Engineer+Java&location=India&f_TPR=r86400&start=0",
-        ]
-
+        raw_jobs: List[Dict[str, Any]] = []
         seen_urls = set()
+        detail_fetches = 0
 
-        for url in search_queries:
-            try:
-                res = requests.get(url, headers=COMMON_HEADERS, timeout=REQUEST_TIMEOUT)
-                if res.status_code != 200 or not res.text.strip():
-                    continue
+        with requests.Session() as session:
+            session.headers.update(COMMON_HEADERS)
 
-                soup = BeautifulSoup(res.text, "html.parser")
-                cards = soup.find_all("div", class_="base-card")
-                if not cards:
-                    cards = soup.find_all("li")
-
-                for card in cards:
-                    title_elem = card.find("h3", class_="base-search-card__title")
-                    company_elem = card.find("h4", class_="base-search-card__subtitle") or card.find("a", class_="hidden-nested-link")
-                    location_elem = card.find("span", class_="job-search-card__location")
-                    link_elem = card.find("a", class_="base-card__full-link") or card.find("a")
-                    time_elem = card.find("time")
-
-                    title = title_elem.get_text(strip=True) if title_elem else ""
-                    company = company_elem.get_text(strip=True) if company_elem else "Company on LinkedIn"
-                    location = location_elem.get_text(strip=True) if location_elem else "India"
-                    job_url = link_elem.get("href", "").split("?")[0] if link_elem else ""
-                    posted_at = time_elem.get("datetime") if time_elem else None
-
-                    if not title or not job_url or job_url in seen_urls:
+            for url in SEARCH_QUERIES:
+                try:
+                    res = session.get(url, timeout=REQUEST_TIMEOUT)
+                    if res.status_code != 200 or not res.text.strip():
                         continue
-                    seen_urls.add(job_url)
 
-                    job_id = card.get("data-entity-urn", "")
-                    if not job_id and job_url:
-                        job_id = job_url.split("-")[-1] if "-" in job_url else job_url
+                    soup = BeautifulSoup(res.text, "html.parser")
+                    cards = soup.find_all("div", class_="base-card") or soup.find_all("li")
 
-                    raw_jobs.append({
-                        "source": self.name,
-                        "source_job_id": job_id,
-                        "job_title": title,
-                        "company": company,
-                        "location": location,
-                        "description": f"LinkedIn Job Posting for {title} at {company}. Location: {location}. Looking for entry-level Java / J2EE / Spring Boot developers.",
-                        "job_url": job_url,
-                        "experience": "Fresher / 0–2 Years",
-                        "employment_type": "Full-time",
-                        "posted_at": posted_at,
-                    })
+                    for card in cards:
+                        title_elem = card.find("h3", class_="base-search-card__title")
+                        company_elem = card.find("h4", class_="base-search-card__subtitle") or card.find("a", class_="hidden-nested-link")
+                        location_elem = card.find("span", class_="job-search-card__location")
+                        link_elem = card.find("a", class_="base-card__full-link") or card.find("a")
+                        time_elem = card.find("time")
 
-            except Exception as e:
-                logger.warning(f"Error querying LinkedIn guest search: {e}")
-                continue
+                        title = title_elem.get_text(strip=True) if title_elem else ""
+                        company = company_elem.get_text(strip=True) if company_elem else "Company on LinkedIn"
+                        location = location_elem.get_text(strip=True) if location_elem else "India"
+                        job_url = link_elem.get("href", "").split("?")[0] if link_elem else ""
+                        posted_at = time_elem.get("datetime") if time_elem else None
 
-        logger.info(f"LinkedIn connector fetched {len(raw_jobs)} candidate listings across all Indian regions.")
+                        if not title or not job_url or job_url in seen_urls:
+                            continue
+                        seen_urls.add(job_url)
+
+                        # Skip obvious senior titles and jobs already saved in Supabase
+                        if SENIOR_TITLE_PATTERN.search(title):
+                            continue
+                        if db.job_exists(self.name, job_url):
+                            continue
+
+                        job_id = _extract_numeric_job_id(card.get("data-entity-urn", ""), job_url)
+                        description = ""
+                        seniority = ""
+
+                        if job_id and detail_fetches < MAX_DETAIL_FETCHES:
+                            description, seniority = _fetch_job_details(session, job_id)
+                            detail_fetches += 1
+                            time.sleep(0.25)
+
+                        raw_jobs.append({
+                            "source": self.name,
+                            "source_job_id": job_id or job_url,
+                            "job_title": title,
+                            "company": company,
+                            "location": location,
+                            "description": description,
+                            "job_url": job_url,
+                            "experience": seniority,
+                            "employment_type": "Full-time",
+                            "posted_at": posted_at,
+                        })
+
+                except Exception as e:
+                    logger.warning(f"Error querying LinkedIn search: {e}")
+
+        logger.info(f"LinkedIn fetched {len(raw_jobs)} new candidate listings ({detail_fetches} descriptions checked).")
         return raw_jobs

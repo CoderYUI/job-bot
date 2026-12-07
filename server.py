@@ -5,14 +5,13 @@ Unified Web Server for Java Fresher Job Tracker.
 Designed for Render Free Web Service + cron-job.org (100% Free, Zero Payment Info).
 """
 
+import gc
 import os
 import sys
 import json
 import threading
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 import logging
-
-from scraper.main import run_pipeline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,10 +48,13 @@ class UnifiedHandler(SimpleHTTPRequestHandler):
             def execute_job():
                 with scrape_lock:
                     try:
+                        from scraper.main import run_pipeline
                         added = run_pipeline()
                         logger.info(f"Cron execution finished. Added {added} new jobs.")
                     except Exception as e:
                         logger.error(f"Error executing scraper via /cron: {e}")
+                    finally:
+                        gc.collect()
 
             # Run pipeline asynchronously so HTTP response returns immediately without timing out!
             threading.Thread(target=execute_job, daemon=True).start()
@@ -81,7 +83,7 @@ class UnifiedHandler(SimpleHTTPRequestHandler):
 
 def run_server():
     server_address = ("", PORT)
-    httpd = HTTPServer(server_address, UnifiedHandler)
+    httpd = ThreadingHTTPServer(server_address, UnifiedHandler)
     logger.info(f"🚀 Java Job Tracker Unified Server running on port {PORT}...")
     logger.info(f"📁 Serving frontend from: {FRONTEND_DIR}")
     logger.info("⏱️  Cron endpoint available at: /cron")

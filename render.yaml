@@ -1,8 +1,0 @@
-services:
-  # Static Frontend Dashboard
-  # 100% Free on Render — NEVER requires credit card or payment information
-  - type: web
-    name: java-job-dashboard
-    runtime: static
-    buildCommand: ""
-    staticPublishPath: ./frontend
